@@ -213,24 +213,32 @@ int app_matter_start(void)
     if (!ep) { ESP_LOGE(TAG, "thermostat endpoint failed"); return ESP_FAIL; }
     s_ep = endpoint::get_id(ep);
 
-    /* Occupancy (OCC) feature: adds the Occupancy attribute (0x0002) and the
-     * Unoccupied{Heating,Cooling}Setpoint attributes (0x0013/0x0014), which this
-     * device uses for the Away setpoints. Enable it (and HEAT|COOL|AUTO) with the
-     * feature helpers for your esp-matter version, then seed the unoccupied
-     * setpoints from NVS. */
-    app_lock();
-    int uheat = g_state.cfg.unocc_heat_c100, ucool = g_state.cfg.unocc_cool_c100;
-    app_unlock();
-    /* TODO(matter): exact calls vary by SDK version — e.g.
-     *   cluster_t *th = cluster::get(ep, Thermostat::Id);
-     *   cluster::thermostat::feature::heating::add(th, &heat_cfg);
-     *   cluster::thermostat::feature::cooling::add(th, &cool_cfg);
-     *   cluster::thermostat::feature::auto_mode::add(th, &auto_cfg);
-     *   cluster::thermostat::feature::occupancy::config_t occ; occ.occupancy = 1;
-     *   occ.unoccupied_heating_setpoint = uheat; occ.unoccupied_cooling_setpoint = ucool;
-     *   cluster::thermostat::feature::occupancy::add(th, &occ);
-     * See docs/MATTER.md for the exact attribute set. */
-    (void)uheat; (void)ucool;
+    /* endpoint::thermostat::create() enables only the Heating|Cooling features.
+     * Add the AUTO-mode and OCCUPANCY features here so the full device model is
+     * advertised. Both mandate Heating+Cooling, which create() already added, so
+     * they must be added after it (see esp_matter_feature.h notes). */
+    cluster_t *th = cluster::get(ep, Thermostat::Id);
+    if (th) {
+        /* AUTO mode: advertises SystemMode=Auto as supported and adds
+         * MinSetpointDeadBand (0x0019) + ThermostatRunningMode (0x001E).
+         * min_setpoint_dead_band defaults to 25 (2.5 C) — the minimum heat/cool
+         * gap controllers enforce; our local control uses its own deadzone. */
+        cluster::thermostat::feature::auto_mode::config_t auto_cfg;
+        cluster::thermostat::feature::auto_mode::add(th, &auto_cfg);
+
+        /* OCCUPANCY: adds the Occupancy attribute (0x0002) and the
+         * Unoccupied{Heating,Cooling}Setpoint attributes (0x0013/0x0014) used
+         * for the Away setpoints; seed them from persisted config. */
+        cluster::thermostat::feature::occupancy::config_t occ_cfg;
+        app_lock();
+        occ_cfg.occupancy = g_state.cfg.occ_manual_home ? 1 : 0;
+        occ_cfg.unoccupied_heating_setpoint = (int16_t)g_state.cfg.unocc_heat_c100;
+        occ_cfg.unoccupied_cooling_setpoint = (int16_t)g_state.cfg.unocc_cool_c100;
+        app_unlock();
+        cluster::thermostat::feature::occupancy::add(th, &occ_cfg);
+    } else {
+        ESP_LOGW(TAG, "thermostat cluster handle not found; AUTO/OCC not added");
+    }
 
     /* Endpoint 2: a Fan device (0x002B) exposing the Fan Control cluster so the
      * fan speed (Auto/Low/Med/High) can be viewed and OVERRIDDEN from Matter. */
